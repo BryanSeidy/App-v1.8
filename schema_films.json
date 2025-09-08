@@ -1,0 +1,7 @@
+{
+	"title": "h3.tw-items.tw-inline-block.tw-gap-1\\.5.tw-text-title-lg.tw-text-common-text-neutral-primary, .tw-text-title-lg, h3 span",
+	"genre": "span.tw-mb-0.tw-flex.tw-gap-2.tw-text-regular-xs.tw-text-common-text-neutral-muted-placeholders, .tw-text-regular-xs span",
+	"duration": "span:contains('h'), span:contains('min'), .tw-text-regular-xs span:contains('(')",
+	"audience": "span:contains('Interdit'), span:contains('Tous publics'), span:contains('ans'), .tw-text-regular-xs span:last-child",
+	"showtimes": ".tw-flex.tw-flex-wrap.tw-gap-1, .tw-gap-1 > div"
+}

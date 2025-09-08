@@ -1,0 +1,19 @@
+# Dépendances pour le scraper de films Pathé
+# Installation: pip install -r requirements.txt
+
+# Core scraping libraries
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=4.9.0
+
+# Data processing and export
+pandas>=2.0.0
+openpyxl>=3.1.0
+
+# HTTP client alternative (optionnel)
+httpx>=0.24.0
+
+# Development dependencies (optionnel)
+# pytest>=7.0.0
+# black>=23.0.0
+# flake8>=6.0.0
