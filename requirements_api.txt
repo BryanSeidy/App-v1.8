@@ -1,0 +1,28 @@
+# Dépendances pour l'API FastAPI du scraper web
+
+# API Web
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+
+# Scraping et HTTP (du script original)
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+lxml>=4.9.0
+
+# Traitement des données
+pandas>=2.0.0
+
+# Export Excel
+openpyxl>=3.1.0
+
+# Upload de fichiers
+python-multipart>=0.0.6
+
+# HTTP amélioré (optionnel)
+httpx>=0.24.0
+
+# Validation et sérialisation
+pydantic>=2.4.0
+
+# Utilitaires
+python-dotenv>=1.0.0

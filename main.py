@@ -1,161 +1,156 @@
 #!/usr/bin/env python3
 """
-Script principal pour scraper des données de films depuis le site Pathé
-Auteur: Assistant IA
-Version: 1.0
+Script principal de scraping web modulaire
+Permet d'extraire des données depuis une URL ou un fichier HTML local
+selon un schéma JSON défini par l'utilisateur.
+
+Usage:
+    python main.py --url "https://example.com" --schema schema.json --output data.csv
+    python main.py --file "page.html" --schema schema.json --output data.json
 """
 
 import argparse
-import json
+import logging
 import sys
 from pathlib import Path
-from scraper import MovieScraper
-from utils import setup_logging, export_data
-import logging
+
+from scraper import WebScraper
+from utils import setup_logging, validate_inputs
 
 
 def parse_arguments():
-    """Parse les arguments de ligne de commande"""
+    """
+    Parse les arguments de ligne de commande.
+    
+    Returns:
+        argparse.Namespace: Arguments parsés
+    """
     parser = argparse.ArgumentParser(
-        description="Script de scraping pour données de films - Pathé Cinema",
+        description="Script de scraping web modulaire",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Exemples d'utilisation:
-  python main.py --url "https://www.pathe.ci/fr/cinemas/cinema-pathe-cap-sud" --schema schema_films.json --output films.csv
-  python main.py --file "pathe_page.html" --schema schema_films.json --output films.json
-  python main.py --url "https://www.pathe.ci/fr/cinemas/cinema-pathe-cap-sud" --schema schema_films.json --output films.xlsx --format excel
+Exemples:
+  python main.py --url "https://example.com/article" --schema schema.json --output data.csv
+  python main.py --file "page.html" --schema schema.json --output data.json --format excel
         """
     )
     
-    # Groupe mutuellement exclusif pour URL ou fichier
+    # Groupe pour source de données (mutuellement exclusif)
     source_group = parser.add_mutually_exclusive_group(required=True)
     source_group.add_argument(
-        '--url', 
+        "--url", 
         type=str, 
-        help='URL de la page à scraper'
+        help="URL de la page web à scraper"
     )
     source_group.add_argument(
-        '--file', 
+        "--file", 
         type=str, 
-        help='Chemin vers le fichier HTML local'
+        help="Chemin vers le fichier HTML local"
     )
     
+    # Arguments obligatoires
     parser.add_argument(
-        '--schema', 
-        type=str, 
-        required=True,
-        help='Chemin vers le fichier JSON contenant les sélecteurs CSS'
-    )
-    
-    parser.add_argument(
-        '--output', 
+        "--schema", 
         type=str, 
         required=True,
-        help='Nom du fichier de sortie'
+        help="Chemin vers le fichier JSON contenant le schéma d'extraction"
     )
-    
     parser.add_argument(
-        '--format', 
+        "--output", 
         type=str, 
-        choices=['csv', 'json', 'excel'],
-        default='csv',
-        help='Format de sortie (défaut: csv)'
+        required=True,
+        help="Nom du fichier de sortie"
     )
     
+    # Arguments optionnels
     parser.add_argument(
-        '--log-level', 
+        "--format", 
         type=str, 
-        choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
-        default='INFO',
-        help='Niveau de logging (défaut: INFO)'
+        choices=["csv", "json", "excel"], 
+        default="csv",
+        help="Format de sortie (défaut: csv)"
     )
-    
     parser.add_argument(
-        '--timeout', 
+        "--downloads-dir", 
+        type=str, 
+        default="downloads",
+        help="Dossier pour sauvegarder les pages téléchargées (défaut: downloads)"
+    )
+    parser.add_argument(
+        "--log-level", 
+        type=str, 
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"], 
+        default="INFO",
+        help="Niveau de logging (défaut: INFO)"
+    )
+    parser.add_argument(
+        "--timeout", 
         type=int, 
-        default=10,
-        help='Timeout pour les requêtes HTTP en secondes (défaut: 10)'
+        default=30,
+        help="Timeout pour les requêtes HTTP en secondes (défaut: 30)"
+    )
+    parser.add_argument(
+        "--user-agent", 
+        type=str,
+        default="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        help="User-Agent pour les requêtes HTTP"
     )
     
     return parser.parse_args()
 
 
-def load_schema(schema_path):
-    """Charge le schéma JSON des sélecteurs"""
-    try:
-        with open(schema_path, 'r', encoding='utf-8') as f:
-            schema = json.load(f)
-        logging.info(f"Schéma chargé depuis: {schema_path}")
-        return schema
-    except FileNotFoundError:
-        logging.error(f"Fichier schéma non trouvé: {schema_path}")
-        sys.exit(1)
-    except json.JSONDecodeError as e:
-        logging.error(f"Erreur de parsing JSON dans le schéma: {e}")
-        sys.exit(1)
-
-
-def validate_schema(schema):
-    """Valide la structure du schéma"""
-    required_fields = ['title', 'genre', 'duration', 'date', 'audience']
-    
-    if not isinstance(schema, dict):
-        logging.error("Le schéma doit être un dictionnaire")
-        return False
-    
-    missing_fields = [field for field in required_fields if field not in schema]
-    if missing_fields:
-        logging.warning(f"Champs manquants dans le schéma: {missing_fields}")
-    
-    return True
-
-
 def main():
-    """Fonction principale"""
+    """
+    Fonction principale du script.
+    """
+    # Parse des arguments
     args = parse_arguments()
     
     # Configuration du logging
     setup_logging(args.log_level)
-    
-    # Chargement et validation du schéma
-    schema = load_schema(args.schema)
-    if not validate_schema(schema):
-        sys.exit(1)
-    
-    # Initialisation du scraper
-    scraper = MovieScraper(timeout=args.timeout)
+    logger = logging.getLogger(__name__)
     
     try:
-        # Extraction des données
+        # Validation des entrées
+        logger.info("Validation des paramètres d'entrée...")
+        validate_inputs(args)
+        
+        # Initialisation du scraper
+        logger.info("Initialisation du scraper...")
+        scraper = WebScraper(
+            downloads_dir=args.downloads_dir,
+            timeout=args.timeout,
+            user_agent=args.user_agent
+        )
+        
+        # Exécution du scraping selon le mode
         if args.url:
-            logging.info(f"Début du scraping depuis l'URL: {args.url}")
-            movies_data = scraper.scrape_from_url(args.url, schema)
+            logger.info(f"Mode URL: Scraping de {args.url}")
+            results = scraper.scrape_from_url(
+                url=args.url,
+                schema_file=args.schema
+            )
         else:
-            logging.info(f"Début du scraping depuis le fichier: {args.file}")
-            movies_data = scraper.scrape_from_file(args.file, schema)
+            logger.info(f"Mode fichier: Scraping de {args.file}")
+            results = scraper.scrape_from_file(
+                html_file=args.file,
+                schema_file=args.schema
+            )
         
-        if not movies_data:
-            logging.warning("Aucune donnée extraite")
-            return
-        
-        logging.info(f"Nombre de films extraits: {len(movies_data)}")
-        
-        # Export des données
-        success = export_data(movies_data, args.output, args.format)
-        
-        if success:
-            logging.info(f"Données exportées avec succès dans: {args.output}")
-            print(f"✅ Scraping terminé ! {len(movies_data)} films extraits.")
-            print(f"📄 Données sauvegardées dans: {args.output}")
+        # Export des résultats
+        if results:
+            logger.info(f"Export des données vers {args.output}")
+            scraper.export_data(results, args.output, args.format)
+            logger.info(f"✅ Scraping terminé avec succès! Données exportées vers {args.output}")
+            logger.info(f"📊 {len(results)} éléments extraits")
         else:
-            logging.error("Échec de l'export des données")
-            sys.exit(1)
+            logger.warning("⚠️ Aucune donnée extraite")
             
     except KeyboardInterrupt:
-        logging.info("Arrêt demandé par l'utilisateur")
-        sys.exit(0)
+        logger.info("🛑 Arrêt demandé par l'utilisateur")
+        sys.exit(1)
     except Exception as e:
-        logging.error(f"Erreur inattendue: {e}")
+        logger.error(f"❌ Erreur lors de l'exécution: {e}")
         sys.exit(1)
 
 

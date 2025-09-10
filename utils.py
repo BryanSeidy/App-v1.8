@@ -1,45 +1,59 @@
 """
-Module utilitaire pour le scraping de films
-Contient les fonctions de nettoyage, export et logging
+Module utilitaire pour le scraping web.
+Contient les fonctions génériques de nettoyage, validation, export et logging.
 """
 
 import logging
-import pandas as pd
-import json
 import re
-from typing import List, Dict, Any
-from pathlib import Path
+import sys
 from datetime import datetime
+from pathlib import Path
+from typing import Union
 
 
-def setup_logging(level: str = 'INFO'):
+def setup_logging(level: str = "INFO", log_file: str = None):
     """
-    Configure le système de logging
+    Configure le système de logging.
     
     Args:
         level (str): Niveau de logging (DEBUG, INFO, WARNING, ERROR)
+        log_file (str, optional): Fichier de log (si None, affichage console uniquement)
     """
-    # Configuration du format de logging
-    log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    # Configuration du format de log
+    log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    date_format = "%Y-%m-%d %H:%M:%S"
     
-    # Configuration du logger principal
+    # Configuration du niveau
+    numeric_level = getattr(logging, level.upper(), logging.INFO)
+    
+    # Configuration des handlers
+    handlers = [logging.StreamHandler(sys.stdout)]
+    
+    if log_file:
+        file_handler = logging.FileHandler(log_file, encoding='utf-8')
+        handlers.append(file_handler)
+    
+    # Configuration globale
     logging.basicConfig(
-        level=getattr(logging, level.upper()),
+        level=numeric_level,
         format=log_format,
-        datefmt='%Y-%m-%d %H:%M:%S'
+        datefmt=date_format,
+        handlers=handlers,
+        force=True
     )
     
-    # Supprime les logs trop verbeux des bibliothèques externes
-    logging.getLogger('urllib3').setLevel(logging.WARNING)
-    logging.getLogger('requests').setLevel(logging.WARNING)
+    # Réduction du niveau pour les bibliothèques externes
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    logging.getLogger("requests").setLevel(logging.WARNING)
 
 
 def clean_text(text: str) -> str:
     """
-    Nettoie le texte extrait (supprime espaces, sauts de ligne, caractères spéciaux)
+    Nettoie le texte extrait en supprimant les espaces inutiles,
+    sauts de ligne et caractères spéciaux.
     
     Args:
-        text (str): Texte à nettoyer
+        text (str): Texte brut à nettoyer
         
     Returns:
         str: Texte nettoyé
@@ -47,263 +61,193 @@ def clean_text(text: str) -> str:
     if not text:
         return ""
     
-    # Supprime les espaces en début/fin
-    cleaned = text.strip()
+    # Suppression des balises HTML restantes
+    text = re.sub(r'<[^>]+>', '', text)
     
-    # Remplace les sauts de ligne multiples par un seul espace
-    cleaned = re.sub(r'\n+', ' ', cleaned)
+    # Suppression des espaces multiples et des sauts de ligne
+    text = re.sub(r'\s+', ' ', text)
     
-    # Remplace les espaces multiples par un seul espace
-    cleaned = re.sub(r'\s+', ' ', cleaned)
+    # Suppression des espaces en début/fin
+    text = text.strip()
     
-    # Supprime les caractères de contrôle
-    cleaned = re.sub(r'[\x00-\x1f\x7f-\x9f]', '', cleaned)
+    # Suppression des caractères de contrôle
+    text = re.sub(r'[\x00-\x1f\x7f-\x9f]', '', text)
     
-    # Supprime les caractères Unicode invisibles courants
-    cleaned = re.sub(r'[\u200b\u200c\u200d\ufeff]', '', cleaned)
-    
-    return cleaned.strip()
+    return text
 
 
-def parse_duration(duration_text: str) -> str:
+def safe_filename(filename: str) -> str:
     """
-    Parse et normalise la durée d'un film
+    Convertit une chaîne en nom de fichier sûr.
     
     Args:
-        duration_text (str): Texte contenant la durée
+        filename (str): Nom de fichier potentiellement dangereux
         
     Returns:
-        str: Durée normalisée (format: "XXmin" ou "XhXXmin")
+        str: Nom de fichier sécurisé
     """
-    if not duration_text:
-        return ""
+    # Remplacement des caractères interdits
+    safe_name = re.sub(r'[<>:"/\\|?*]', '_', filename)
     
-    # Supprime tout sauf les chiffres, h et min
-    cleaned = re.sub(r'[^0-9hmin\s]', '', duration_text.lower())
+    # Suppression des points en début/fin
+    safe_name = safe_name.strip('.')
     
-    # Cherche les patterns de durée
-    patterns = [
-        r'(\d+)h\s*(\d+)min',  # 2h 30min ou 2h30min
-        r'(\d+)h\s*(\d+)',     # 2h 30 ou 2h30
-        r'(\d+)h',             # 2h
-        r'(\d+)min',           # 120min
-        r'(\d+)'               # 120
-    ]
+    # Limitation de la longueur
+    if len(safe_name) > 200:
+        safe_name = safe_name[:200]
     
-    for pattern in patterns:
-        match = re.search(pattern, cleaned)
-        if match:
-            groups = match.groups()
-            if len(groups) == 2:  # Format avec heures et minutes
-                hours = int(groups[0])
-                minutes = int(groups[1])
-                if hours > 0:
-                    return f"{hours}h{minutes:02d}min"
-                else:
-                    return f"{minutes}min"
-            elif len(groups) == 1:  # Format avec seulement heures ou minutes
-                value = int(groups[0])
-                if 'h' in cleaned:
-                    return f"{value}h"
-                elif value > 10:  # Probablement en minutes si > 10
-                    return f"{value}min"
-                else:
-                    return f"{value}h"
+    # Fallback si le nom est vide
+    if not safe_name:
+        safe_name = "unnamed"
     
-    return duration_text  # Retourne le texte original si pas de match
+    return safe_name
 
 
-def parse_date(date_text: str) -> str:
+def generate_filename(base_name: str, extension: str) -> str:
     """
-    Parse et normalise les dates de projection
+    Génère un nom de fichier unique avec timestamp.
     
     Args:
-        date_text (str): Texte contenant la date
+        base_name (str): Nom de base
+        extension (str): Extension (sans le point)
         
     Returns:
-        str: Date normalisée
+        str: Nom de fichier unique
     """
-    if not date_text:
-        return ""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    safe_base = safe_filename(base_name)
+    return f"{safe_base}_{timestamp}.{extension}"
+
+
+def create_directory(path: Union[str, Path]) -> Path:
+    """
+    Crée un dossier s'il n'existe pas.
     
-    # Patterns de date courants
-    date_patterns = [
-        r'(\d{1,2})/(\d{1,2})/(\d{4})',      # DD/MM/YYYY
-        r'(\d{1,2})-(\d{1,2})-(\d{4})',      # DD-MM-YYYY
-        r'(\d{4})-(\d{1,2})-(\d{1,2})',      # YYYY-MM-DD
-        r'(\d{1,2})\s+(janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\s+(\d{4})'  # DD mois YYYY
-    ]
+    Args:
+        path (Union[str, Path]): Chemin du dossier
+        
+    Returns:
+        Path: Objet Path du dossier créé
+    """
+    dir_path = Path(path)
+    dir_path.mkdir(parents=True, exist_ok=True)
+    return dir_path
+
+
+def validate_inputs(args):
+    """
+    Valide les paramètres d'entrée du script.
     
-    # Mapping des mois français
-    months_fr = {
-        'janvier': '01', 'février': '02', 'mars': '03', 'avril': '04',
-        'mai': '05', 'juin': '06', 'juillet': '07', 'août': '08',
-        'septembre': '09', 'octobre': '10', 'novembre': '11', 'décembre': '12'
+    Args:
+        args: Arguments parsés par argparse
+        
+    Raises:
+        FileNotFoundError: Si un fichier requis n'existe pas
+        ValueError: Si un paramètre est invalide
+    """
+    logger = logging.getLogger(__name__)
+    
+    # Validation du fichier HTML (mode fichier)
+    if args.file:
+        html_path = Path(args.file)
+        if not html_path.exists():
+            raise FileNotFoundError(f"Fichier HTML non trouvé: {args.file}")
+        if not html_path.suffix.lower() in ['.html', '.htm']:
+            logger.warning(f"Extension inhabituelle pour le fichier HTML: {html_path.suffix}")
+    
+    # Validation du fichier de schéma
+    schema_path = Path(args.schema)
+    if not schema_path.exists():
+        raise FileNotFoundError(f"Fichier de schéma non trouvé: {args.schema}")
+    if not schema_path.suffix.lower() == '.json':
+        raise ValueError(f"Le fichier de schéma doit être au format JSON")
+    
+    # Validation du timeout
+    if args.timeout <= 0:
+        raise ValueError(f"Le timeout doit être positif: {args.timeout}")
+    
+    # Validation du format de sortie
+    valid_formats = ["csv", "json", "excel"]
+    if args.format.lower() not in valid_formats:
+        raise ValueError(f"Format non supporté: {args.format}. Formats valides: {valid_formats}")
+    
+    # Validation de l'extension du fichier de sortie
+    output_path = Path(args.output)
+    expected_extensions = {
+        "csv": [".csv"],
+        "json": [".json"],
+        "excel": [".xlsx", ".xls"]
     }
     
-    for pattern in date_patterns:
-        match = re.search(pattern, date_text.lower())
-        if match:
-            groups = match.groups()
-            if len(groups) == 3:
-                if groups[1] in months_fr:  # Format avec mois en français
-                    day = groups[0].zfill(2)
-                    month = months_fr[groups[1]]
-                    year = groups[2]
-                    return f"{day}/{month}/{year}"
-                else:
-                    # Autres formats numériques
-                    return "/".join([g.zfill(2) if len(g) < 3 else g for g in groups])
+    expected_exts = expected_extensions.get(args.format.lower(), [])
+    if expected_exts and output_path.suffix.lower() not in expected_exts:
+        logger.warning(f"Extension inhabituelle pour le format {args.format}: {output_path.suffix}")
     
-    return date_text  # Retourne le texte original si pas de match
+    # Validation du dossier de sortie (création si nécessaire)
+    output_dir = output_path.parent
+    if output_dir != Path('.'):
+        create_directory(output_dir)
+    
+    logger.info("✅ Validation des paramètres réussie")
 
 
-def export_data(data: List[Dict[str, Any]], output_path: str, format_type: str = 'csv') -> bool:
+def format_file_size(size_bytes: int) -> str:
     """
-    Exporte les données dans le format demandé
+    Formate une taille en bytes de façon lisible.
     
     Args:
-        data (List[Dict]): Données à exporter
-        output_path (str): Chemin du fichier de sortie
-        format_type (str): Format d'export ('csv', 'json', 'excel')
+        size_bytes (int): Taille en bytes
         
     Returns:
-        bool: True si succès, False sinon
+        str: Taille formatée (ex: "1.2 MB")
     """
-    if not data:
-        logging.error("Aucune donnée à exporter")
-        return False
-    
-    try:
-        output_file = Path(output_path)
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-        
-        if format_type.lower() == 'csv':
-            return export_to_csv(data, output_file)
-        elif format_type.lower() == 'json':
-            return export_to_json(data, output_file)
-        elif format_type.lower() == 'excel':
-            return export_to_excel(data, output_file)
-        else:
-            logging.error(f"Format non supporté: {format_type}")
-            return False
-            
-    except Exception as e:
-        logging.error(f"Erreur lors de l'export: {e}")
-        return False
+    for unit in ['B', 'KB', 'MB', 'GB']:
+        if size_bytes < 1024.0:
+            return f"{size_bytes:.1f} {unit}"
+        size_bytes /= 1024.0
+    return f"{size_bytes:.1f} TB"
 
 
-def export_to_csv(data: List[Dict[str, Any]], output_file: Path) -> bool:
+def print_summary(results: list, output_file: str, format_type: str):
     """
-    Exporte les données en CSV
+    Affiche un résumé des résultats.
     
     Args:
-        data (List[Dict]): Données à exporter
-        output_file (Path): Chemin du fichier CSV
-        
-    Returns:
-        bool: True si succès
+        results (list): Données extraites
+        output_file (str): Fichier de sortie
+        format_type (str): Format d'export
     """
-    try:
-        df = pd.DataFrame(data)
-        df.to_csv(output_file, index=False, encoding='utf-8')
-        logging.info(f"Export CSV réussi: {output_file}")
-        return True
-    except Exception as e:
-        logging.error(f"Erreur export CSV: {e}")
-        return False
-
-
-def export_to_json(data: List[Dict[str, Any]], output_file: Path) -> bool:
-    """
-    Exporte les données en JSON
+    logger = logging.getLogger(__name__)
     
-    Args:
-        data (List[Dict]): Données à exporter
-        output_file (Path): Chemin du fichier JSON
-        
-    Returns:
-        bool: True si succès
-    """
-    try:
-        with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        logging.info(f"Export JSON réussi: {output_file}")
-        return True
-    except Exception as e:
-        logging.error(f"Erreur export JSON: {e}")
-        return False
-
-
-def export_to_excel(data: List[Dict[str, Any]], output_file: Path) -> bool:
-    """
-    Exporte les données en Excel
+    if not results:
+        logger.info("📝 Résumé: Aucune donnée extraite")
+        return
     
-    Args:
-        data (List[Dict]): Données à exporter
-        output_file (Path): Chemin du fichier Excel
-        
-    Returns:
-        bool: True si succès
-    """
-    try:
-        df = pd.DataFrame(data)
-        df.to_excel(output_file, index=False, engine='openpyxl')
-        logging.info(f"Export Excel réussi: {output_file}")
-        return True
-    except Exception as e:
-        logging.error(f"Erreur export Excel: {e}")
-        return False
+    # Statistiques de base
+    num_records = len(results)
+    num_fields = len(results[0]) if results else 0
+    
+    # Taille du fichier de sortie
+    output_path = Path(output_file)
+    file_size = output_path.stat().st_size if output_path.exists() else 0
+    
+    logger.info("📝 Résumé de l'extraction:")
+    logger.info(f"   • Enregistrements extraits: {num_records}")
+    logger.info(f"   • Champs par enregistrement: {num_fields}")
+    logger.info(f"   • Fichier de sortie: {output_file}")
+    logger.info(f"   • Format: {format_type.upper()}")
+    logger.info(f"   • Taille du fichier: {format_file_size(file_size)}")
+    
+    # Aperçu des champs
+    if results:
+        fields = list(results[0].keys())
+        logger.info(f"   • Champs extraits: {', '.join(fields)}")
 
 
-def validate_output_format(output_path: str, format_type: str) -> bool:
+def handle_keyboard_interrupt():
     """
-    Valide la cohérence entre l'extension du fichier et le format demandé
-    
-    Args:
-        output_path (str): Chemin du fichier de sortie
-        format_type (str): Format demandé
-        
-    Returns:
-        bool: True si cohérent
+    Gère l'interruption clavier de façon propre.
     """
-    file_extension = Path(output_path).suffix.lower()
-    format_extensions = {
-        'csv': ['.csv'],
-        'json': ['.json'],
-        'excel': ['.xlsx', '.xls']
-    }
-    
-    expected_extensions = format_extensions.get(format_type.lower(), [])
-    if file_extension not in expected_extensions:
-        logging.warning(f"Extension {file_extension} ne correspond pas au format {format_type}")
-        return False
-    
-    return True
-
-
-def get_file_stats(file_path: str) -> Dict[str, Any]:
-    """
-    Retourne les statistiques d'un fichier exporté
-    
-    Args:
-        file_path (str): Chemin du fichier
-        
-    Returns:
-        Dict: Statistiques du fichier
-    """
-    try:
-        path = Path(file_path)
-        if not path.exists():
-            return {}
-        
-        stats = path.stat()
-        return {
-            'size_bytes': stats.st_size,
-            'size_kb': round(stats.st_size / 1024, 2),
-            'created': datetime.fromtimestamp(stats.st_ctime).isoformat(),
-            'modified': datetime.fromtimestamp(stats.st_mtime).isoformat()
-        }
-    except Exception as e:
-        logging.error(f"Erreur lors de la récupération des stats: {e}")
-        return {}
+    logger = logging.getLogger(__name__)
+    logger.info("🛑 Interruption détectée. Arrêt en cours...")
+    sys.exit(0)

@@ -1,402 +1,277 @@
 """
-Module de scraping pour données de films
-Contient la classe MovieScraper pour extraire les données depuis Pathé et autres sites similaires
+Module de scraping web avec support URL et fichier HTML local.
+Utilise BeautifulSoup pour le parsing et requests pour les téléchargements.
 """
 
+import json
+import logging
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Union
+from urllib.parse import urlparse
+
+import pandas as pd
 import requests
 from bs4 import BeautifulSoup
-import logging
-from typing import List, Dict, Optional
-from pathlib import Path
-import re
-from utils import clean_text, parse_duration, parse_date
+
+from utils import clean_text, create_directory, generate_filename, safe_filename
 
 
-class MovieScraper:
-    """Classe principale pour scraper les données de films"""
+class WebScraper:
+    """
+    Classe principale pour le scraping web modulaire.
+    """
     
-    def __init__(self, timeout: int = 10):
+    def __init__(self, downloads_dir: str = "downloads", timeout: int = 30, 
+                 user_agent: str = None):
         """
-        Initialise le scraper
+        Initialise le scraper web.
         
         Args:
+            downloads_dir (str): Dossier pour sauvegarder les pages téléchargées
             timeout (int): Timeout pour les requêtes HTTP
+            user_agent (str): User-Agent pour les requêtes
         """
+        self.downloads_dir = Path(downloads_dir)
         self.timeout = timeout
+        self.logger = logging.getLogger(__name__)
+        
+        # Configuration de la session HTTP
         self.session = requests.Session()
-        self.session.headers.update({
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-        })
-        logging.info("MovieScraper initialisé")
+        if user_agent:
+            self.session.headers.update({'User-Agent': user_agent})
+        
+        # Création du dossier de téléchargement
+        create_directory(self.downloads_dir)
     
-    def fetch_page(self, url: str) -> Optional[str]:
+    def download_page(self, url: str) -> Path:
         """
-        Télécharge le contenu HTML d'une page
+        Télécharge une page web et la sauvegarde localement.
         
         Args:
             url (str): URL de la page à télécharger
             
         Returns:
-            Optional[str]: Contenu HTML ou None si erreur
+            Path: Chemin vers le fichier HTML sauvegardé
+            
+        Raises:
+            requests.RequestException: Erreur lors du téléchargement
         """
+        self.logger.info(f"Téléchargement de la page: {url}")
+        
         try:
-            logging.info(f"Téléchargement de la page: {url}")
+            # Requête HTTP
             response = self.session.get(url, timeout=self.timeout)
             response.raise_for_status()
             
-            logging.info(f"Page téléchargée avec succès ({len(response.content)} bytes)")
-            return response.text
+            # Génération du nom de fichier
+            parsed_url = urlparse(url)
+            base_name = safe_filename(f"{parsed_url.netloc}_{parsed_url.path}")
+            filename = generate_filename(base_name, "html")
+            filepath = self.downloads_dir / filename
             
-        except requests.exceptions.RequestException as e:
-            logging.error(f"Erreur lors du téléchargement de {url}: {e}")
-            return None
+            # Sauvegarde du contenu
+            with open(filepath, 'w', encoding='utf-8') as f:
+                f.write(response.text)
+            
+            self.logger.info(f"Page sauvegardée: {filepath}")
+            return filepath
+            
+        except requests.exceptions.Timeout:
+            raise requests.RequestException(f"Timeout lors du téléchargement de {url}")
+        except requests.exceptions.ConnectionError:
+            raise requests.RequestException(f"Erreur de connexion pour {url}")
+        except requests.exceptions.HTTPError as e:
+            raise requests.RequestException(f"Erreur HTTP {e.response.status_code} pour {url}")
+        except Exception as e:
+            raise requests.RequestException(f"Erreur inattendue lors du téléchargement: {e}")
     
-    def load_html_file(self, file_path: str) -> Optional[str]:
+    def load_schema(self, schema_file: str) -> Dict:
         """
-        Charge un fichier HTML local
+        Charge le schéma JSON d'extraction.
         
         Args:
-            file_path (str): Chemin vers le fichier HTML
+            schema_file (str): Chemin vers le fichier JSON
             
         Returns:
-            Optional[str]: Contenu HTML ou None si erreur
+            Dict: Schéma d'extraction
+            
+        Raises:
+            FileNotFoundError: Fichier non trouvé
+            json.JSONDecodeError: Erreur de parsing JSON
         """
+        schema_path = Path(schema_file)
+        
+        if not schema_path.exists():
+            raise FileNotFoundError(f"Fichier schema non trouvé: {schema_file}")
+        
         try:
-            path = Path(file_path)
-            if not path.exists():
-                logging.error(f"Fichier non trouvé: {file_path}")
-                return None
+            with open(schema_path, 'r', encoding='utf-8') as f:
+                schema = json.load(f)
             
-            with open(path, 'r', encoding='utf-8') as f:
-                content = f.read()
+            self.logger.info(f"Schéma chargé: {len(schema)} sélecteurs")
+            return schema
             
-            logging.info(f"Fichier HTML chargé: {file_path} ({len(content)} caractères)")
-            return content
-            
-        except Exception as e:
-            logging.error(f"Erreur lors du chargement de {file_path}: {e}")
-            return None
+        except json.JSONDecodeError as e:
+            raise json.JSONDecodeError(f"Erreur de parsing du fichier JSON: {e}")
     
     def parse_html(self, html_content: str) -> BeautifulSoup:
         """
-        Parse le contenu HTML avec BeautifulSoup
+        Parse le contenu HTML avec BeautifulSoup.
         
         Args:
-            html_content (str): Contenu HTML à parser
+            html_content (str): Contenu HTML brut
             
         Returns:
-            BeautifulSoup: Objet BeautifulSoup parsé
+            BeautifulSoup: Objet soup parsé
         """
-        try:
-            soup = BeautifulSoup(html_content, 'html.parser')
-            logging.info("HTML parsé avec succès")
-            return soup
-        except Exception as e:
-            logging.error(f"Erreur lors du parsing HTML: {e}")
-            raise
+        return BeautifulSoup(html_content, 'html.parser')
     
-    def extract_movie_data(self, soup: BeautifulSoup, schema: Dict[str, str]) -> List[Dict[str, str]]:
+    def extract_data_with_selector(self, soup: BeautifulSoup, selector: str) -> List[str]:
         """
-        Extrait les données des films selon le schéma fourni
+        Extrait les données avec un sélecteur CSS.
         
         Args:
-            soup (BeautifulSoup): Objet BeautifulSoup de la page
-            schema (Dict[str, str]): Schéma des sélecteurs CSS
+            soup (BeautifulSoup): Objet soup
+            selector (str): Sélecteur CSS
             
         Returns:
-            List[Dict[str, str]]: Liste des films avec leurs données
+            List[str]: Liste des textes extraits
         """
-        movies = []
-        
         try:
-            # Tentative de détection automatique des conteneurs de films
-            movie_containers = self.find_movie_containers(soup)
+            elements = soup.select(selector)
             
-            if not movie_containers:
-                logging.warning("Aucun conteneur de film trouvé")
-                return movies
+            if not elements:
+                self.logger.warning(f"Aucun élément trouvé pour le sélecteur: {selector}")
+                return []
             
-            logging.info(f"Nombre de conteneurs de films détectés: {len(movie_containers)}")
+            # Extraction du texte et nettoyage
+            texts = []
+            for element in elements:
+                text = clean_text(element.get_text())
+                if text:  # Ignorer les textes vides
+                    texts.append(text)
             
-            for idx, container in enumerate(movie_containers):
-                try:
-                    movie_data = self.extract_single_movie(container, schema)
-                    if movie_data and any(movie_data.values()):  # Vérifie qu'au moins un champ n'est pas vide
-                        movies.append(movie_data)
-                        logging.debug(f"Film {idx + 1} extrait: {movie_data.get('title', 'Titre inconnu')}")
-                    else:
-                        logging.debug(f"Film {idx + 1} ignoré (données insuffisantes)")
-                        
-                except Exception as e:
-                    logging.warning(f"Erreur lors de l'extraction du film {idx + 1}: {e}")
-                    continue
-            
-            logging.info(f"Nombre total de films extraits: {len(movies)}")
-            return movies
+            self.logger.debug(f"Sélecteur '{selector}': {len(texts)} éléments extraits")
+            return texts
             
         except Exception as e:
-            logging.error(f"Erreur lors de l'extraction des données: {e}")
+            self.logger.error(f"Erreur lors de l'extraction avec '{selector}': {e}")
             return []
     
-    def find_movie_containers(self, soup: BeautifulSoup) -> List:
+    def extract_all_data(self, soup: BeautifulSoup, schema: Dict) -> List[Dict]:
         """
-        Détecte automatiquement les conteneurs de films dans la page
-        Adapté pour la structure typique de Pathé
+        Extrait toutes les données selon le schéma fourni.
         
         Args:
-            soup (BeautifulSoup): Objet BeautifulSoup de la page
+            soup (BeautifulSoup): Objet soup
+            schema (Dict): Schéma d'extraction
             
         Returns:
-            List: Liste des conteneurs de films
+            List[Dict]: Liste des données extraites
         """
-        # Sélecteurs possibles pour les conteneurs de films (à adapter selon le site)
-        possible_selectors = [
-            '.movie-item',
-            '.film-item',
-            '.movie-card',
-            '.film-card',
-            '.movie-listing-item',
-            '.showtimes-movie',
-            '[data-movie]',
-            '.program-item',
-            '.movie-block',
-            'article[class*="movie"]',
-            'div[class*="film"]',
-            '.movie-info'
-        ]
+        self.logger.info("Extraction des données selon le schéma...")
         
-        for selector in possible_selectors:
-            containers = soup.select(selector)
-            if containers:
-                logging.info(f"Conteneurs trouvés avec le sélecteur: {selector}")
-                return containers
+        # Extraction des données pour chaque sélecteur
+        extracted_data = {}
+        max_length = 0
         
-        # Si aucun sélecteur spécifique ne fonctionne, essayer une approche plus générique
-        logging.warning("Aucun conteneur spécifique trouvé, utilisation de l'approche générique")
-        return self.generic_container_detection(soup)
+        for field_name, selector in schema.items():
+            data = self.extract_data_with_selector(soup, selector)
+            extracted_data[field_name] = data
+            max_length = max(max_length, len(data))
+        
+        # Création d'une liste de dictionnaires (format structuré)
+        results = []
+        for i in range(max_length):
+            row = {}
+            for field_name in schema.keys():
+                # Prendre la valeur à l'index i si elle existe, sinon None
+                field_data = extracted_data[field_name]
+                row[field_name] = field_data[i] if i < len(field_data) else None
+            results.append(row)
+        
+        self.logger.info(f"Extraction terminée: {len(results)} enregistrements")
+        return results
     
-    def detect_by_content_patterns(self, soup: BeautifulSoup) -> List:
+    def scrape_from_url(self, url: str, schema_file: str) -> List[Dict]:
         """
-        Détection basée sur les patterns de contenu typiques des films
-        
-        Args:
-            soup (BeautifulSoup): Objet BeautifulSoup de la page
-            
-        Returns:
-            List: Liste des conteneurs potentiels
-        """
-        containers = []
-        
-        # Recherche d'éléments contenant des mots-clés de films
-        film_keywords = ['film', 'movie', 'séance', 'projection', 'horaire', 'min', 'h']
-        
-        # Cherche dans tous les divs et articles
-        all_elements = soup.find_all(['div', 'article', 'section', 'li'])
-        
-        for element in all_elements:
-            text_content = element.get_text().lower()
-            
-            # Vérifie si l'élément contient des indices de film
-            keyword_count = sum(1 for keyword in film_keywords if keyword in text_content)
-            
-            if keyword_count >= 2:  # Au moins 2 mots-clés
-                # Vérifie qu'il n'est pas trop grand (pas le body entier)
-                if len(text_content) < 1000 and len(text_content) > 20:
-                    containers.append(element)
-        
-        # Supprime les doublons et éléments parents/enfants
-        unique_containers = self.remove_nested_containers(containers)
-        
-        logging.info(f"Détection par contenu: {len(unique_containers)} conteneurs trouvés")
-        return unique_containers[:20]  # Limite à 20 pour éviter le spam
-    
-    def remove_nested_containers(self, containers: List) -> List:
-        """
-        Supprime les conteneurs imbriqués (parents/enfants)
-        
-        Args:
-            containers (List): Liste des conteneurs
-            
-        Returns:
-            List: Liste filtrée sans imbrications
-        """
-        filtered = []
-        
-        for container in containers:
-            is_nested = False
-            for other in containers:
-                if container != other and container in other.find_all():
-                    is_nested = True
-                    break
-            if not is_nested:
-                filtered.append(container)
-        
-        return filtered
-    
-    def extract_single_movie(self, container, schema: Dict[str, str]) -> Dict[str, str]:
-        """
-        Extrait les données d'un seul film depuis son conteneur (optimisé pour Pathé)
-        
-        Args:
-            container: Élément BeautifulSoup du conteneur du film
-            schema (Dict[str, str]): Schéma des sélecteurs
-            
-        Returns:
-            Dict[str, str]: Données du film
-        """
-        movie_data = {}
-        
-        for field, selector in schema.items():
-            try:
-                # Traitement spécial pour les champs Pathé
-                if field == 'title':
-                    movie_data[field] = self.extract_pathe_title(container)
-                elif field == 'genre':
-                    movie_data[field] = self.extract_pathe_genre(container)
-                elif field == 'duration':
-                    movie_data[field] = self.extract_pathe_duration(container)
-                elif field == 'audience':
-                    movie_data[field] = self.extract_pathe_audience(container)
-                elif field == 'showtimes':
-                    movie_data[field] = self.extract_pathe_showtimes(container)
-                else:
-                    # Extraction générique pour autres champs
-                    element = container.select_one(selector)
-                    if element:
-                        raw_text = element.get_text(strip=True)
-                        movie_data[field] = clean_text(raw_text)
-                    else:
-                        movie_data[field] = ""
-                        
-            except Exception as e:
-                logging.warning(f"Erreur extraction champ '{field}': {e}")
-                movie_data[field] = ""
-        
-        return movie_data
-    
-    def extract_pathe_title(self, container) -> str:
-        """Extrait le titre spécifiquement pour Pathé"""
-        # Plusieurs tentatives de sélecteurs pour le titre
-        title_selectors = [
-            'h3 span',  # D'après le HTML
-            'span:first-child',
-            '.tw-text-title-lg',
-            'h3',
-            'h2',
-            'h1'
-        ]
-        
-        for selector in title_selectors:
-            element = container.select_one(selector)
-            if element:
-                title = clean_text(element.get_text())
-                if title and len(title) > 2:  # Titre valide
-                    return title
-        
-        return ""
-    
-    def extract_pathe_genre(self, container) -> str:
-        """Extrait le genre spécifiquement pour Pathé"""
-        # Cherche les spans avec du texte qui ressemble à des genres
-        all_spans = container.find_all('span')
-        genres = []
-        
-        for span in all_spans:
-            text = span.get_text(strip=True)
-            # Vérifie si c'est un genre (contient des mots-clés de genre)
-            genre_keywords = ['Horror', 'Horreur', 'Science Fiction', 'Action', 'Drame', 
-                            'Comédie', 'Thriller', 'Aventure', 'Fantasy', 'Romance',
-                            'Epouvante', 'Documentaire', 'Animation']
-            
-            if any(keyword.lower() in text.lower() for keyword in genre_keywords):
-                if text not in genres and len(text) > 2:
-                    genres.append(text)
-        
-        return ", ".join(genres) if genres else ""
-    
-    def extract_pathe_duration(self, container) -> str:
-        """Extrait la durée spécifiquement pour Pathé"""
-        # Cherche les patterns de durée dans tous les textes
-        all_text = container.get_text()
-        
-        # Patterns spécifiques observés: (1h42)
-        duration_patterns = [
-            r'\((\d+h\d*)\)',  # (1h42)
-            r'\((\d+h \d+min?)\)',  # (1h 42min)
-            r'(\d+h\d+min?)',  # 1h42min
-            r'(\d+h\d*)',  # 1h42
-        ]
-        
-        for pattern in duration_patterns:
-            match = re.search(pattern, all_text)
-            if match:
-                return clean_text(match.group(1))
-        
-        return ""
-    
-    def extract_pathe_audience(self, container) -> str:
-        """Extrait la classification d'âge spécifiquement pour Pathé"""
-        all_text = container.get_text()
-        
-        # Patterns pour les classifications d'âge
-        audience_patterns = [
-            r'Interdit aux moins de (\d+) ans',
-            r'Interdit aux? moins de (\d+) ans?',
-            r'(\d+) ans et plus',
-            r'Tous publics?'
-        ]
-        
-        for pattern in audience_patterns:
-            match = re.search(pattern, all_text, re.IGNORECASE)
-            if match:
-                if 'Tous publics' in match.group(0):
-                    return "Tous publics"
-                else:
-                    return match.group(0)
-        
-        return ""
-    
-    def extract_pathe_showtimes(self, container) -> str:
-        """Extrait les horaires spécifiquement pour Pathé"""
-        # Cherche les patterns d'horaires: 12:15, 15:30, etc.
-        time_pattern = r'\d{1,2}:\d{2}'
-        all_text = container.get_text()
-        
-        times = re.findall(time_pattern, all_text)
-        return ", ".join(times) if times else ""
-    
-    def scrape_from_url(self, url: str, schema: Dict[str, str]) -> List[Dict[str, str]]:
-        """
-        Scrape les données depuis une URL
+        Scrape une page web depuis une URL.
         
         Args:
             url (str): URL à scraper
-            schema (Dict[str, str]): Schéma des sélecteurs
+            schema_file (str): Fichier de schéma JSON
             
         Returns:
-            List[Dict[str, str]]: Liste des films extraits
+            List[Dict]: Données extraites
         """
-        html_content = self.fetch_page(url)
-        if not html_content:
-            return []
+        # Téléchargement de la page
+        html_file = self.download_page(url)
         
-        soup = self.parse_html(html_content)
-        return self.extract_movie_data(soup, schema)
+        # Scraping du fichier téléchargé
+        return self.scrape_from_file(str(html_file), schema_file)
     
-    def scrape_from_file(self, file_path: str, schema: Dict[str, str]) -> List[Dict[str, str]]:
+    def scrape_from_file(self, html_file: str, schema_file: str) -> List[Dict]:
         """
-        Scrape les données depuis un fichier HTML local
+        Scrape un fichier HTML local.
         
         Args:
-            file_path (str): Chemin vers le fichier HTML
-            schema (Dict[str, str]): Schéma des sélecteurs
+            html_file (str): Chemin vers le fichier HTML
+            schema_file (str): Fichier de schéma JSON
             
         Returns:
-            List[Dict[str, str]]: Liste des films extraits
+            List[Dict]: Données extraites
         """
-        html_content = self.load_html_file(file_path)
-        if not html_content:
-            return []
+        # Vérification du fichier HTML
+        html_path = Path(html_file)
+        if not html_path.exists():
+            raise FileNotFoundError(f"Fichier HTML non trouvé: {html_file}")
         
+        # Chargement du schéma
+        schema = self.load_schema(schema_file)
+        
+        # Lecture du fichier HTML
+        self.logger.info(f"Lecture du fichier HTML: {html_file}")
+        with open(html_path, 'r', encoding='utf-8') as f:
+            html_content = f.read()
+        
+        # Parsing HTML
         soup = self.parse_html(html_content)
-        return self.extract_movie_data(soup, schema)
+        
+        # Extraction des données
+        return self.extract_all_data(soup, schema)
+    
+    def export_data(self, data: List[Dict], output_file: str, format_type: str = "csv"):
+        """
+        Exporte les données dans le format spécifié.
+        
+        Args:
+            data (List[Dict]): Données à exporter
+            output_file (str): Fichier de sortie
+            format_type (str): Format d'export (csv, json, excel)
+        """
+        if not data:
+            self.logger.warning("Aucune donnée à exporter")
+            return
+        
+        output_path = Path(output_file)
+        
+        # Création du DataFrame pandas
+        df = pd.DataFrame(data)
+        
+        try:
+            if format_type.lower() == "csv":
+                df.to_csv(output_path, index=False, encoding='utf-8')
+            elif format_type.lower() == "json":
+                df.to_json(output_path, orient='records', indent=2, ensure_ascii=False)
+            elif format_type.lower() == "excel":
+                df.to_excel(output_path, index=False, engine='openpyxl')
+            else:
+                raise ValueError(f"Format non supporté: {format_type}")
+            
+            self.logger.info(f"Données exportées vers {output_path} (format: {format_type})")
+            
+        except Exception as e:
+            self.logger.error(f"Erreur lors de l'export: {e}")
+            raise
